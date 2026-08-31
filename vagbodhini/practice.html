@@ -177,6 +177,16 @@
       <label data-s="1.25">1.25×</label>
     </span>
   </div>
+  <div class="row" id="dlbar" style="display:none;margin:0 0 14px">
+    <button id="dlall">⬇ Download full recitation</button>
+    <span class="hint">Gap between names:</span>
+    <span class="seg" id="gapsel">
+      <label data-g="0">none</label>
+      <label class="on" data-g="0.5">0.5s</label>
+      <label data-g="1">1s</label>
+    </span>
+    <span class="hint" id="dlhint"></span>
+  </div>
   <div id="units"></div>
   <div class="disclaimer">Your recordings are stored and, by using this service, you consent to their use for improving the model.</div>
 </div>
@@ -216,6 +226,45 @@ document.querySelectorAll("#speedsel label").forEach(l=>l.onclick=()=>{
   curSpeed=parseFloat(l.dataset.s);
   document.querySelectorAll("#units audio").forEach(a=>{ a.preservesPitch=true; a.playbackRate=curSpeed; });
 });
+let curGap=0.5;
+document.querySelectorAll("#gapsel label").forEach(l=>l.onclick=()=>{
+  document.querySelectorAll("#gapsel label").forEach(x=>x.classList.remove("on")); l.classList.add("on");
+  curGap=parseFloat(l.dataset.g);
+});
+// prose passages are rendered phrase-by-phrase (one TTS call per phrase, not one giant call for the
+// whole thing — long passages can fail/time out as a single render). This stitches the phrase clips
+// the browser already has into one downloadable file, client-side, so no extra model/server work.
+function updateDlBar(){
+  const phrase=LEVELS.phrase||[];
+  $("dlbar").style.display = (curKind==="prose" && phrase.some(u=>u.wav_url)) ? "flex" : "none";
+}
+$("dlall").onclick = downloadFullRecitation;
+async function downloadFullRecitation(){
+  const withAudio=(LEVELS.phrase||[]).filter(u=>u.wav_url);
+  if(!withAudio.length) return;
+  const btn=$("dlall"), orig=btn.textContent, hint=$("dlhint");
+  btn.disabled=true; hint.textContent="";
+  let ctx;
+  try{
+    ctx=new (window.AudioContext||window.webkitAudioContext)();
+    const buffers=[];
+    for(let i=0;i<withAudio.length;i++){
+      btn.textContent="Fetching "+(i+1)+"/"+withAudio.length+"…";
+      const ab=await (await fetch(withAudio[i].wav_url)).arrayBuffer();
+      buffers.push(await ctx.decodeAudioData(ab));
+    }
+    btn.textContent="Combining…";
+    const sr=ctx.sampleRate, gap=Math.round(curGap*sr);
+    const total=buffers.reduce((n,b)=>n+b.length,0)+gap*Math.max(0,buffers.length-1);
+    const out=new Float32Array(total); let o=0;
+    buffers.forEach((b,i)=>{ const ch=b.getChannelData(0); out.set(ch,o); o+=ch.length; if(i<buffers.length-1) o+=gap; });
+    const blob=encodeWav(out,sr);
+    const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download="vagbodhini_recitation.wav";
+    document.body.appendChild(a); a.click(); a.remove();
+    hint.textContent="Downloaded "+withAudio.length+" names as one file.";
+  }catch(e){ hint.textContent="Couldn't combine audio — try again."; }
+  finally{ if(ctx) try{ctx.close();}catch(e){} btn.disabled=false; btn.textContent=orig; }
+}
 
 // ---- samples: ślokas (diverse metres + scripts) and prose passages ----
 const SAMPLES={
@@ -260,7 +309,7 @@ $("scriptsel").onchange=()=>runDetect($("scriptsel").value);
 $("go").onclick = runGenerate;
 async function runGenerate(){
   const text=$("txt").value.trim(); if(!text) return;
-  $("units").innerHTML=""; $("levelbar").style.display="none";
+  $("units").innerHTML=""; $("levelbar").style.display="none"; $("dlbar").style.display="none";
   $("msg").innerHTML='<div class="genlab" id="genlab">Preparing…</div><div class="meter"><div class="mfill" id="genfill"></div></div>';
   const fd=new FormData(); fd.append("text",text); fd.append("script",curScript); fd.append("kind",curKind);
   let resp; try{ resp=await fetch(API+"/generate",{method:"POST",body:fd}); }
@@ -290,6 +339,7 @@ async function runGenerate(){
 
 function renderUnits(){
   lastWav={}; lastBlob={};                         // per-view attempts; avoid stale cross-level indices
+  updateDlBar();
   const box=$("units"); box.innerHTML=""; let curVerse=-1;
   const nVerses=new Set(UNITS.map(u=>u.verse)).size;   // metre is used internally only (not shown)
   UNITS.forEach((u,ui)=>{
